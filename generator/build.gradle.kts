@@ -51,7 +51,10 @@ class MinecraftMetadataSupplier : ComponentMetadataSupplier {
 }
 
 repositories {
-    mavenCentral()
+    maven {
+        name = "Maven Central Mirror | Google"
+        url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+    }
     maven {
         name = "NeoForged Maven"
         url = uri("https://maven.neoforged.net/releases")
@@ -61,6 +64,7 @@ repositories {
         url = uri("https://maven.fabricmc.net/")
         setMetadataSupplier(MinecraftMetadataSupplier::class.java)
     }
+    mavenCentral()
 }
 
 val vanilla = configurations.create("vanilla") {
