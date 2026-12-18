@@ -71,6 +71,7 @@ Versions are broken into three priorities:
 
 | Minecraft Version |                                                                                           Transformer Version                                                                                            |
 |:-----------------:|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------:|
+|       26.4.1        |  ![26.4.1 Maven Version](https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Fmaven.uuid.gg%2Fsnapshots%2Fnet%2Fashwork%2Fmc%2Ftags%2Fmaven-metadata.xml&filter=26.4.1.*&cacheSeconds=43200)  |
 |       26.4        |  ![26.4 Maven Version](https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Fmaven.uuid.gg%2Fsnapshots%2Fnet%2Fashwork%2Fmc%2Ftags%2Fmaven-metadata.xml&filter=26.4.0.*&cacheSeconds=43200)  |
 |       26.3        |  ![26.3 Maven Version](https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Fmaven.uuid.gg%2Fsnapshots%2Fnet%2Fashwork%2Fmc%2Ftags%2Fmaven-metadata.xml&filter=26.3.0.*&cacheSeconds=43200)  |
 |       26.2        |  ![26.2 Maven Version](https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Fmaven.uuid.gg%2Fsnapshots%2Fnet%2Fashwork%2Fmc%2Ftags%2Fmaven-metadata.xml&filter=26.2.0.*&cacheSeconds=43200)  |
