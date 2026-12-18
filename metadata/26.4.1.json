@@ -4,11 +4,14 @@
         "Registries": "net.minecraft.core.registries.Registries",
         "Identifier": "net.minecraft.resources.Identifier",
         "ResourceKey": "net.minecraft.resources.ResourceKey",
-        "TagKey": "net.minecraft.tags.TagKey"
+        "TagKey": "net.minecraft.tags.TagKey",
+        "BlockItemTagId": "net.minecraft.tags.BlockItemTagId"
     },
     "ref_from_source_regex": "ResourceKey<Registry<([^\\n]+)>> ([A-Za-z_]+) = [^\\n]+\\(\\s*\"([^\\n]+)\"\\s*\\);",
     "helper": "static TagKey<::Type::> ::Method::(String path) {\n    return TagKey.create(::RegistryRef::, Identifier.fromNamespaceAndPath(\"::Namespace::\", path));\n}",
     "entry": "TagKey<::Type::> ::Name:: = ::Method::(\"::Path::\");",
+    "block_item_helper": "static BlockItemTagId ::Method::(String path) {\n    var id = Identifier.fromNamespaceAndPath(\"::Namespace::\", path);\n    return BlockItemTagId.create(id, id);\n}",
+    "block_item_entry": "BlockItemTagId ::Name:: = ::Method::(\"::Path::\");",
     "registries": {
         "activity": {
             "type": "Activity",

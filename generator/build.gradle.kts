@@ -7,7 +7,9 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.Objects
 import javax.xml.stream.events.Namespace
+import kotlin.collections.set
 
 plugins {
     java
@@ -145,6 +147,14 @@ fun String.replaceRefs(replacements: Map<String, String>): String {
 
 data class TagMetadata(val registry: String, val namespace: String, val identifier: String) {
     override fun toString(): String = "(${this.registry}) #${this.namespace}:${this.identifier}"
+
+    fun withRegistry(registry: String): TagMetadata = TagMetadata(registry, this.namespace, this.identifier)
+
+    // Exclude registry as it should be separated by registry
+    override fun hashCode(): Int = Objects.hash(this.namespace, this.identifier)
+
+    override fun equals(other: Any?): Boolean = other is TagMetadata
+            && this.namespace.equals(other.namespace) && this.identifier.equals(other.identifier)
 }
 fun readTagMetadata(file: File, registries: Set<String>): TagMetadata? {
     val components = file.toPath().map { it.toString() }
@@ -252,6 +262,176 @@ val computeIntersection = tasks.register<Task>("computeTagIntersection") {
     }
 }
 
+// Helper for writing the tag sources
+interface TagSourceWriter {
+    fun write(registry: String, tagsByNamespace: Map<String, Set<TagMetadata>>, state: MutableMap<String, Any>)
+}
+abstract class BaseTagSourceWriter: TagSourceWriter {
+
+    protected open fun setup(registry: String, tagsByNamespace: Map<String, Set<TagMetadata>>, state: MutableMap<String, Any>) {}
+
+    protected abstract fun fileName(state: Map<String, Any>): String
+
+    protected open fun imports(state: Map<String, Any>, output: (String) -> Unit) {
+        output((state["commonClasses"] as Map<*, *>).get("Identifier").toString())
+    }
+
+    protected abstract fun helperMethodKey(): String
+
+    protected open fun helperMethodReplacements(namespace: String, state: Map<String, Any>): Map<String, String> = mutableMapOf(
+        "Method" to namespace.replace("-", "_").split("_").run {
+            var result = ""
+            for (part in this) {
+                if (result.isEmpty()) result += part
+                else result += part.replaceFirstChar { it.titlecase(Locale.ROOT) }
+            }
+            result
+        },
+        "Namespace" to namespace
+    )
+
+    protected abstract fun entryKey(): String
+
+    protected open fun entryReplacements(metadata: TagMetadata, state: Map<String, Any>): Map<String, String> = mutableMapOf(
+        "Name" to metadata.identifier.replace("/", "_").uppercase(Locale.ROOT),
+        "Method" to metadata.namespace.replace("-", "_").split("_").run {
+            var result = ""
+            for (part in this) {
+                if (result.isEmpty()) result += part
+                else result += part.replaceFirstChar { it.titlecase(Locale.ROOT) }
+            }
+            result
+        },
+        "Path" to metadata.identifier
+    )
+
+    override fun write(registry: String, tagsByNamespace: Map<String, Set<TagMetadata>>, state: MutableMap<String, Any>) {
+        // First setup state
+        this.setup(registry, tagsByNamespace, state)
+
+        // Common variables
+        val packageLocation = state["packageLocation"] as Directory
+        val packageName = state["packageName"] as String
+        val metadata = state["metadata"] as Map<*, *>
+
+        // File name
+        val fileName = this.fileName(state)
+
+        // Imports
+        val imports: MutableList<String> = mutableListOf()
+        this.imports(state, imports::add)
+        imports.sort()
+
+        // Entries
+        val tagEntries: MutableList<String> = mutableListOf()
+
+        // Helper methods
+        val helperMethods: MutableList<String> = mutableListOf()
+
+        tagsByNamespace.keys.toList().sorted().forEach {
+            // Generate helper methods
+            helperMethods.add(metadata.get(this.helperMethodKey()).toString().replaceRefs(this.helperMethodReplacements(it, state)))
+            helperMethods.add("")
+
+            // Generate tag entries
+            tagEntries.addAll(tagsByNamespace[it]!!.sortedBy { it.identifier }.map {
+                metadata.get(this.entryKey()).toString().replaceRefs(this.entryReplacements(it, state))
+            })
+            tagEntries.add("")
+        }
+        helperMethods.removeLast()
+        tagEntries.removeLast()
+
+        // Write java file
+        FileWriter(packageLocation.file("${fileName}.java").asFile, StandardCharsets.UTF_8).use { writer ->
+            writer.appendLine("package ${packageName};")
+            writer.appendLine()
+            writer.appendLine(imports.map { "import ${it};" }.joinToString("\n"))
+            writer.appendLine()
+            writer.appendLine("public interface ${fileName} {")
+            writer.appendLine()
+            tagEntries.forEach {
+                writer.appendLine(if (it.isEmpty()) it else "    ${it}")
+            }
+            writer.appendLine()
+            helperMethods.forEach { helper ->
+                helper.split("\n").forEach {
+                    writer.appendLine(if (it.isEmpty()) it else "    ${it}")
+                }
+            }
+            writer.appendLine("}")
+        }
+    }
+}
+val DEFAULT_WRITER = object: BaseTagSourceWriter() {
+
+    override fun setup(
+        registry: String,
+        tagsByNamespace: Map<String, Set<TagMetadata>>,
+        state: MutableMap<String, Any>
+    ) {
+        state["registryReference"] = ((state["metadata"] as Map<*, *>).get("registries") as Map<*, *>).get(registry) as Map<*, *>
+    }
+
+    override fun fileName(state: Map<String, Any>): String = (state["registryReference"] as Map<*, *>).get("reference").toString()
+        .lowercase(Locale.ROOT).split("_").map {
+            it.replaceFirstChar { it.titlecase(Locale.ROOT) }
+        }.joinToString("").run { "Common${this}Tags" }
+
+    override fun imports(state: Map<String, Any>, output: (String) -> Unit) {
+        super.imports(state, output)
+
+        // Add common imports
+        val commonClasses = state["commonClasses"] as Map<*, *>
+        output(commonClasses.get("Registries").toString())
+        output(commonClasses.get("ResourceKey").toString())
+        output(commonClasses.get("TagKey").toString())
+
+        // Add registry-specific imports
+        ((state["registryReference"] as Map<*, *>).get("imports") as List<*>).forEach { output(it.toString()) }
+    }
+
+    override fun helperMethodKey(): String = "helper"
+
+    override fun helperMethodReplacements(namespace: String, state: Map<String, Any>): Map<String, String> {
+        val result = super.helperMethodReplacements(namespace, state) as MutableMap<String, String>
+        val registryReference = state["registryReference"] as Map<*, *>
+
+        result["Type"] = registryReference.get("type").toString()
+        result["RegistryRef"] = "Registries.${registryReference.get("reference")}"
+
+        return result
+    }
+
+    override fun entryKey(): String = "entry"
+
+    override fun entryReplacements(metadata: TagMetadata, state: Map<String, Any>): Map<String, String> {
+        val result = super.entryReplacements(metadata, state) as MutableMap<String, String>
+        val registryReference = state["registryReference"] as Map<*, *>
+
+        result["Type"] = registryReference.get("type").toString()
+
+        return result
+    }
+
+
+}
+val BLOCK_ITEM_WRITER = object: BaseTagSourceWriter() {
+    override fun fileName(state: Map<String, Any>): String = "CommonBlockItemTags"
+
+    override fun imports(state: Map<String, Any>, output: (String) -> Unit) {
+        super.imports(state, output)
+
+        // Add common imports
+        val commonClasses = state["commonClasses"] as Map<*, *>
+        output(commonClasses.get("BlockItemTagId").toString())
+    }
+
+    override fun helperMethodKey(): String = "block_item_helper"
+
+    override fun entryKey(): String = "block_item_entry"
+}
+
 val generateJavaSources = tasks.register<Task>("generateJavaSources") {
     description = "Generates the java sources for the intersected tags"
     group = "tags"
@@ -330,7 +510,7 @@ val generateJavaSources = tasks.register<Task>("generateJavaSources") {
     }
 
     // Read all tags
-    val tagMetadata: MutableMap<String, MutableMap<String, MutableList<TagMetadata>>> = mutableMapOf()
+    val tagMetadata: MutableMap<String, MutableMap<String, MutableSet<TagMetadata>>> = mutableMapOf()
     inputs.files.forEach {
         // Get metadata
         val metadata = readTagMetadata(it.relativeTo(taskInput.get().asFile).run {
@@ -345,10 +525,30 @@ val generateJavaSources = tasks.register<Task>("generateJavaSources") {
         }
 
         tagMetadata.computeIfAbsent(metadata.registry) {
-                _ -> mutableMapOf<String, MutableList<TagMetadata>>()
+                _ -> mutableMapOf<String, MutableSet<TagMetadata>>()
         }.computeIfAbsent(metadata.namespace) {
-                _ -> mutableListOf<TagMetadata>()
+                _ -> mutableSetOf<TagMetadata>()
         }.add(metadata)
+    }
+
+    // Put block / item tags into its own category
+    // This should only be the case if the block item helper is present in the metadata
+    if (metadata.containsKey("block_item_helper")) {
+        val blockTags = tagMetadata.getOrDefault("block", emptyMap<String, MutableList<TagMetadata>>())
+        val itemTags = tagMetadata.getOrDefault("item", emptyMap<String, MutableList<TagMetadata>>())
+        val blockItemTags = tagMetadata.computeIfAbsent("block_item") {
+            _ -> mutableMapOf<String, MutableSet<TagMetadata>>()
+        }
+        // Only consider tags in the same namespace
+        (blockTags.keys intersect itemTags.keys).forEach { id ->
+            // We already know both are present
+            (blockTags[id]!! intersect itemTags[id]!!).forEach { tag ->
+                // Add intersection
+                blockItemTags.computeIfAbsent(id) {
+                    _ -> mutableSetOf<TagMetadata>()
+                }.add(tag.withRegistry("block_item"))
+            }
+        }
     }
 
     // Generate source files
@@ -361,90 +561,19 @@ val generateJavaSources = tasks.register<Task>("generateJavaSources") {
 
     // Create registry files
     tagMetadata.forEach { registry, tagsByNamespace ->
-        val registryReference = (metadata.get("registries") as Map<*, *>).get(registry) as Map<*, *>
+        // Determine writer
+        val writer: TagSourceWriter = if (registry.equals("block_item")) BLOCK_ITEM_WRITER else DEFAULT_WRITER
 
-        // File name
-        val fileName = registryReference.get("reference").toString().lowercase(Locale.ROOT).split("_").map {
-            it.replaceFirstChar { it.titlecase(Locale.ROOT) }
-        }.joinToString("").run { "Common${this}Tags" }
+        // Setup base state
+        val state: MutableMap<String, Any> = mutableMapOf(
+            "packageLocation" to packageLocation,
+            "packageName" to packageName,
+            "metadata" to metadata,
+            "commonClasses" to commonClasses
+        )
 
-        // Imports
-        val imports: MutableList<String> = mutableListOf()
-
-        // Add common imports
-        imports.add(commonClasses.get("Registries").toString())
-        imports.add(commonClasses.get("Identifier").toString())
-        imports.add(commonClasses.get("ResourceKey").toString())
-        imports.add(commonClasses.get("TagKey").toString())
-
-        // Add registry-specific imports
-        imports.addAll((registryReference.get("imports") as List<*>).map { it.toString() })
-
-        imports.sort()
-
-        // Entries
-        val tagEntries: MutableList<String> = mutableListOf()
-
-        // Helper methods
-        val helperMethods: MutableList<String> = mutableListOf()
-
-        tagsByNamespace.keys.toList().sorted().forEach {
-            // Generate helper methods
-            helperMethods.add(metadata.get("helper").toString().replaceRefs(mapOf(
-                "Type" to registryReference.get("type").toString(),
-                "Method" to it.replace("-", "_").split("_").run {
-                    var result = ""
-                    for (part in this) {
-                        if (result.isEmpty()) result += part
-                        else result += part.replaceFirstChar { it.titlecase(Locale.ROOT) }
-                    }
-                    result
-                },
-                "RegistryRef" to "Registries.${registryReference.get("reference")}",
-                "Namespace" to it
-            )))
-            helperMethods.add("")
-
-            // Generate tag entries
-            tagEntries.addAll(tagsByNamespace[it]!!.sortedBy { it.identifier }.map {
-                metadata.get("entry").toString().replaceRefs(mapOf(
-                    "Type" to registryReference.get("type").toString(),
-                    "Name" to it.identifier.replace("/", "_").uppercase(Locale.ROOT),
-                    "Method" to it.namespace.replace("-", "_").split("_").run {
-                        var result = ""
-                        for (part in this) {
-                            if (result.isEmpty()) result += part
-                            else result += part.replaceFirstChar { it.titlecase(Locale.ROOT) }
-                        }
-                        result
-                    },
-                    "Path" to it.identifier
-                ))
-            })
-            tagEntries.add("")
-        }
-        helperMethods.removeLast()
-        tagEntries.removeLast()
-
-        // Write java file
-        FileWriter(packageLocation.file("${fileName}.java").asFile, StandardCharsets.UTF_8).use { writer ->
-            writer.appendLine("package ${packageName};")
-            writer.appendLine()
-            writer.appendLine(imports.map { "import ${it};" }.joinToString("\n"))
-            writer.appendLine()
-            writer.appendLine("public interface ${fileName} {")
-            writer.appendLine()
-            tagEntries.forEach {
-                writer.appendLine(if (it.isEmpty()) it else "    ${it}")
-            }
-            writer.appendLine()
-            helperMethods.forEach { helper ->
-                helper.split("\n").forEach {
-                    writer.appendLine(if (it.isEmpty()) it else "    ${it}")
-                }
-            }
-            writer.appendLine("}")
-        }
+        // Write source
+        writer.write(registry, tagsByNamespace, state)
     }
 }
 
